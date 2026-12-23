@@ -13,6 +13,10 @@ create table if not exists public.items (
 
 alter table public.items enable row level security;
 grant select, insert, update, delete on public.items to authenticated;
+drop trigger if exists items_capture_change on public.items;
+alter table public.items drop constraint if exists items_qty_integer;
+update public.items set qty = round(qty) where qty <> round(qty);
+alter table public.items add constraint items_qty_integer check (qty = trunc(qty));
 drop policy if exists "Authenticated users manage shared stock" on public.items;
 create policy "Authenticated users manage shared stock"
 on public.items for all to authenticated
@@ -48,21 +52,20 @@ as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
-    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Добавлено', new.id, new.category, new.name, null, new.qty);
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', 'Система'), 'Добавлено', new.id, new.category, new.name, null, new.qty);
     return new;
   elsif tg_op = 'UPDATE' then
     insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
-    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Изменено', new.id, new.category, new.name, old.qty, new.qty);
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', 'Система'), 'Изменено', new.id, new.category, new.name, old.qty, new.qty);
     return new;
   else
     insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
-    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Удалено', old.id, old.category, old.name, old.qty, null);
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', 'Система'), 'Удалено', old.id, old.category, old.name, old.qty, null);
     return old;
   end if;
 end;
 $$;
 
-drop trigger if exists items_capture_change on public.items;
 create trigger items_capture_change
 after insert or update or delete on public.items
 for each row execute function public.capture_item_change();
