@@ -56,7 +56,7 @@ begin
     return new;
   elsif tg_op = 'UPDATE' then
     insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
-    values (auth.uid(), coalesce(auth.jwt() ->> 'email', 'Система'), 'Изменено', new.id, new.category, new.name, old.qty, new.qty);
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', 'Система'), case when new.qty < old.qty then 'Взял' when new.qty > old.qty then 'Добавил' else 'Изменено' end, new.id, new.category, new.name, old.qty, new.qty);
     return new;
   else
     insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
@@ -65,6 +65,31 @@ begin
   end if;
 end;
 $$;
+
+create or replace function public.apply_item_movement(p_item_id uuid, p_take integer, p_add integer)
+returns numeric
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  v_qty numeric;
+begin
+  if p_take < 0 or p_add < 0 then
+    raise exception 'Movement values cannot be negative';
+  end if;
+  update public.items
+  set qty = qty - p_take + p_add
+  where id = p_item_id and qty >= p_take
+  returning qty into v_qty;
+  if not found then
+    raise exception 'Insufficient stock or item not found';
+  end if;
+  return v_qty;
+end;
+$$;
+revoke all on function public.apply_item_movement(uuid, integer, integer) from public, anon;
+grant execute on function public.apply_item_movement(uuid, integer, integer) to authenticated;
 
 create trigger items_capture_change
 after insert or update or delete on public.items
