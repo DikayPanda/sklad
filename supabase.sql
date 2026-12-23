@@ -1,4 +1,4 @@
--- Run in Supabase SQL Editor after reviewing the access policy below.
+-- Shared stock table and access policy.
 create table if not exists public.items (
   id uuid primary key default gen_random_uuid(),
   category text not null,
@@ -13,8 +13,56 @@ create table if not exists public.items (
 
 alter table public.items enable row level security;
 grant select, insert, update, delete on public.items to authenticated;
-
--- Access rule: every authenticated user can read and manage all stock rows.
+drop policy if exists "Authenticated users manage shared stock" on public.items;
 create policy "Authenticated users manage shared stock"
 on public.items for all to authenticated
 using (true) with check (true);
+
+-- Change history. The trigger captures the authenticated actor from the JWT.
+create table if not exists public.item_changes (
+  id bigint generated always as identity primary key,
+  actor_id uuid,
+  actor_email text not null default '',
+  action text not null,
+  item_id uuid,
+  item_category text not null default '',
+  item_name text not null default '',
+  old_qty numeric,
+  new_qty numeric,
+  created_at timestamptz not null default now()
+);
+
+alter table public.item_changes enable row level security;
+revoke all on public.item_changes from anon;
+grant select on public.item_changes to authenticated;
+drop policy if exists "Authenticated users read stock history" on public.item_changes;
+create policy "Authenticated users read stock history"
+on public.item_changes for select to authenticated using (true);
+
+create or replace function public.capture_item_change()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if tg_op = 'INSERT' then
+    insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Добавлено', new.id, new.category, new.name, null, new.qty);
+    return new;
+  elsif tg_op = 'UPDATE' then
+    insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Изменено', new.id, new.category, new.name, old.qty, new.qty);
+    return new;
+  else
+    insert into public.item_changes(actor_id, actor_email, action, item_id, item_category, item_name, old_qty, new_qty)
+    values (auth.uid(), coalesce(auth.jwt() ->> 'email', ''), 'Удалено', old.id, old.category, old.name, old.qty, null);
+    return old;
+  end if;
+end;
+$$;
+
+drop trigger if exists items_capture_change on public.items;
+create trigger items_capture_change
+after insert or update or delete on public.items
+for each row execute function public.capture_item_change();
